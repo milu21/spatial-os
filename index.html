@@ -1,0 +1,763 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SPATIAL OS - Gesztusvezérlésű VR Felület</title>
+    <style>
+        /* CSS Reset és Alapok */
+        * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+        body {
+            background-color: #050510;
+            color: #ffffff;
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            overflow: hidden;
+            width: 100vw;
+            height: 100vh;
+            position: relative;
+        }
+
+        /* Háttér videó és vászon */
+        #bg-video {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Tükrözés */
+            z-index: 1;
+            opacity: 0.7; /* Kicsit sötétítjük, hogy a UI jobban látszódjon */
+            filter: brightness(0.6) contrast(1.2);
+        }
+        #tracking-canvas {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            z-index: 2;
+            pointer-events: none;
+        }
+
+        /* UI Konténer */
+        #ui-container {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            z-index: 10;
+            pointer-events: none; /* Az eseményeket a virtuális kurzor kezeli */
+        }
+
+        /* Lebegő Ablakok (Glassmorphism) */
+        .window {
+            position: absolute;
+            width: 320px;
+            background: rgba(20, 25, 40, 0.45);
+            backdrop-filter: blur(15px) saturate(150%);
+            -webkit-backdrop-filter: blur(15px) saturate(150%);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 20px;
+            padding: 20px;
+            box-shadow: 0 15px 35px rgba(0,0,0,0.5), inset 0 0 20px rgba(0, 255, 255, 0.05);
+            transition: box-shadow 0.3s, border-color 0.3s, transform 0.1s ease-out;
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+        }
+        .window.hovered {
+            border-color: rgba(0, 255, 255, 0.8);
+            box-shadow: 0 15px 40px rgba(0, 255, 255, 0.3), inset 0 0 20px rgba(0, 255, 255, 0.2);
+        }
+        .window.dragging {
+            transform: scale(1.02);
+            border-color: #ff00ff;
+            box-shadow: 0 20px 50px rgba(255, 0, 255, 0.4);
+            z-index: 100 !important;
+        }
+        .window-header {
+            font-size: 14px;
+            font-weight: bold;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            color: #00ffff;
+            border-bottom: 1px solid rgba(255,255,255,0.1);
+            padding-bottom: 10px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .window-header span:last-child { color: #ff00ff; font-size: 18px; }
+
+        /* Pozicionálás */
+        #win-hologram { top: 10%; left: 5%; }
+        #win-synth { top: 10%; right: 5%; }
+        #win-lights { bottom: 15%; left: 5%; }
+        #win-draw { bottom: 15%; right: 5%; width: 400px; }
+
+        /* UI Elemek: Gombok, Csúszkák */
+        .btn {
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.3);
+            color: white;
+            padding: 12px;
+            border-radius: 10px;
+            text-align: center;
+            font-weight: bold;
+            letter-spacing: 1px;
+            transition: all 0.2s;
+            position: relative;
+            overflow: hidden;
+        }
+        .btn.hovered { background: rgba(0, 255, 255, 0.2); border-color: #00ffff; }
+        .btn.active { background: #00ffff; color: #000; box-shadow: 0 0 15px #00ffff; }
+        .btn.danger.active { background: #ff0055; border-color: #ff0055; color: white; box-shadow: 0 0 15px #ff0055; }
+
+        .slider-container { display: flex; flex-direction: column; gap: 5px; }
+        .slider-label { font-size: 12px; color: #ccc; display: flex; justify-content: space-between; }
+        .slider-track {
+            height: 20px;
+            background: rgba(0,0,0,0.5);
+            border-radius: 10px;
+            border: 1px solid rgba(255,255,255,0.2);
+            position: relative;
+            overflow: hidden;
+        }
+        .slider-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #00ffff, #ff00ff);
+            width: 50%;
+            pointer-events: none;
+        }
+        .slider-track.hovered { border-color: #00ffff; box-shadow: 0 0 10px rgba(0,255,255,0.5); }
+
+        /* Speciális modulok */
+        #hologram-canvas, #synth-canvas, #draw-canvas {
+            width: 100%;
+            height: 180px;
+            background: rgba(0,0,0,0.3);
+            border-radius: 10px;
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+        #draw-canvas { height: 220px; cursor: crosshair; }
+        #draw-canvas.hovered { border-color: #ff00ff; }
+
+        .color-grid { display: flex; gap: 10px; }
+        .color-btn {
+            flex: 1; height: 40px; border-radius: 8px; border: 2px solid transparent;
+            transition: transform 0.2s;
+        }
+        .color-btn.hovered { transform: scale(1.1); border-color: white; }
+        .color-btn.active { border-color: white; box-shadow: 0 0 15px currentColor; }
+
+        /* Virtuális Kurzor (Kéz) */
+        #virtual-cursor {
+            position: absolute;
+            width: 30px; height: 30px;
+            border: 2px solid #00ffff;
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 1000;
+            pointer-events: none;
+            transition: width 0.1s, height 0.1s, background-color 0.1s, border-color 0.1s;
+            box-shadow: 0 0 15px #00ffff, inset 0 0 10px #00ffff;
+            display: none; /* Alapból rejtve, amíg nincs kéz */
+        }
+        #virtual-cursor::after {
+            content: ''; position: absolute; top: 50%; left: 50%;
+            width: 4px; height: 4px; background: #fff; border-radius: 50%;
+            transform: translate(-50%, -50%);
+        }
+        #virtual-cursor.pinching {
+            width: 15px; height: 15px;
+            background-color: rgba(255, 0, 255, 0.8);
+            border-color: #ff00ff;
+            box-shadow: 0 0 20px #ff00ff;
+        }
+
+        /* Start Képernyő */
+        #start-screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: radial-gradient(circle at center, #1a1a3a 0%, #050510 100%);
+            z-index: 2000; display: flex; flex-direction: column;
+            align-items: center; justify-content: center; gap: 20px;
+            text-align: center; padding: 20px;
+        }
+        #start-screen h1 { font-size: 48px; letter-spacing: 5px; color: #00ffff; text-shadow: 0 0 20px rgba(0,255,255,0.5); }
+        #start-screen p { max-width: 600px; color: #ccc; line-height: 1.6; font-size: 18px; }
+        #btn-start {
+            padding: 15px 40px; font-size: 20px; background: transparent;
+            border: 2px solid #ff00ff; color: #fff; border-radius: 30px;
+            cursor: pointer; transition: all 0.3s; text-transform: uppercase; letter-spacing: 2px;
+            pointer-events: auto;
+        }
+        #btn-start:hover { background: #ff00ff; box-shadow: 0 0 30px #ff00ff; }
+        #status-msg { color: #ffaa00; font-weight: bold; min-height: 24px; }
+
+        /* HUD Téma (Okosfények) */
+        body.theme-alert { --hud-color: #ff0055; }
+        body.theme-alert .window-header { color: #ff0055; }
+        body.theme-alert .window { border-color: rgba(255, 0, 85, 0.5); box-shadow: 0 15px 35px rgba(255,0,85,0.2); }
+    </style>
+</head>
+<body>
+
+    <video id="bg-video" autoplay playsinline></video>
+    <canvas id="tracking-canvas"></canvas>
+
+    <div id="ui-container">
+        
+        <div class="window" id="win-hologram">
+            <div class="window-header"><span>3D Hologram</span><span>◈</span></div>
+            <canvas id="hologram-canvas" width="280" height="180"></canvas>
+            <div style="font-size: 12px; color:#aaa; text-align:center;">Csippents és húzd a forgatáshoz</div>
+            <div class="btn interactive" id="btn-holo-shape">ALAKZAT VÁLTÁSA</div>
+        </div>
+
+        <div class="window" id="win-synth">
+            <div class="window-header"><span>Audio Szintetizátor</span><span>♫</span></div>
+            <canvas id="synth-canvas" width="280" height="100"></canvas>
+            <div class="btn interactive" id="btn-synth-toggle">HANG INDÍTÁSA</div>
+            <div class="slider-container">
+                <div class="slider-label"><span>Frekvencia</span><span id="val-freq">440 Hz</span></div>
+                <div class="slider-track interactive" id="slider-freq" data-min="100" data-max="1000" data-val="440">
+                    <div class="slider-fill" style="width: 37%;"></div>
+                </div>
+            </div>
+            <div class="slider-container">
+                <div class="slider-label"><span>Hangerő</span><span id="val-vol">50%</span></div>
+                <div class="slider-track interactive" id="slider-vol" data-min="0" data-max="100" data-val="50">
+                    <div class="slider-fill" style="width: 50%;"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="window" id="win-lights">
+            <div class="window-header"><span>Okosfények / HUD</span><span>💡</span></div>
+            <div class="btn interactive" id="btn-light-main">FŐFÉNY: KI</div>
+            <div class="color-grid">
+                <div class="color-btn interactive" data-color="#00ffff" style="background: #00ffff; color: #00ffff;"></div>
+                <div class="color-btn interactive" data-color="#ff00ff" style="background: #ff00ff; color: #ff00ff;"></div>
+                <div class="color-btn interactive" data-color="#00ff55" style="background: #00ff55; color: #00ff55;"></div>
+                <div class="color-btn interactive" data-color="#ffaa00" style="background: #ffaa00; color: #ffaa00;"></div>
+            </div>
+            <div class="btn interactive danger" id="btn-light-alert">RIASZTÁS MÓD</div>
+        </div>
+
+        <div class="window" id="win-draw">
+            <div class="window-header"><span>Neon Rajztábla</span><span>✎</span></div>
+            <canvas id="draw-canvas" class="interactive" width="360" height="220"></canvas>
+            <div class="btn interactive" id="btn-draw-clear">TÁBLA TÖRLÉSE</div>
+        </div>
+
+    </div>
+
+    <div id="virtual-cursor"></div>
+
+    <div id="start-screen">
+        <h1>SPATIAL OS</h1>
+        <p>Üdvözöl a gesztusvezérlésű térbeli felület. A rendszer a kamerád segítségével követi a kezed mozgását. <b>Mutató- és hüvelykujjad összeérintésével (csippentés)</b> tudsz kattintani, húzni és rajzolni a lebegő ablakokon.</p>
+        <div id="status-msg"></div>
+        <button id="btn-start">Rendszer Indítása</button>
+        <p style="font-size: 14px; color: #888;">Megjegyzés: A működéshez kamera engedély és internetkapcsolat (AI modell betöltése) szükséges.</p>
+    </div>
+
+    <script>
+        // --- ÁLLAPOT ÉS GLOBÁLIS VÁLTOZÓK ---
+        const state = {
+            isRunning: false,
+            cursor: { x: window.innerWidth/2, y: window.innerHeight/2, isPinching: false, wasPinching: false },
+            dragTarget: null,
+            dragOffset: { x: 0, y: 0 },
+            hoverTarget: null,
+            activeSlider: null,
+            isDrawing: false,
+            lastDrawPos: null,
+            drawColor: '#00ffff',
+            holo: { rotX: 0, rotY: 0, shape: 0 }, // 0: Kocka, 1: Piramis, 2: Oktaéder
+            synth: { active: false, freq: 440, vol: 0.5 },
+            lights: { main: false, color: '#00ffff', alert: false }
+        };
+
+        const cursorEl = document.getElementById('virtual-cursor');
+        const windows = document.querySelectorAll('.window');
+        const interactives = document.querySelectorAll('.interactive');
+        
+        // Z-index kezelés az ablakokhoz
+        let maxZ = 10;
+        windows.forEach(w => w.style.zIndex = maxZ++);
+
+        // --- AUDIO SZINTETIZÁTOR (Web Audio API) ---
+        let audioCtx, oscillator, gainNode, analyser;
+        const synthCanvas = document.getElementById('synth-canvas');
+        const synthCtx = synthCanvas.getContext('2d');
+
+        function initAudio() {
+            if (audioCtx) return;
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            oscillator = audioCtx.createOscillator();
+            gainNode = audioCtx.createGain();
+            analyser = audioCtx.createAnalyser();
+            
+            oscillator.type = 'sine';
+            oscillator.frequency.value = state.synth.freq;
+            gainNode.gain.value = 0; // Alapból néma
+            analyser.fftSize = 256;
+
+            oscillator.connect(gainNode);
+            gainNode.connect(analyser);
+            analyser.connect(audioCtx.destination);
+            oscillator.start();
+        }
+
+        function updateAudio() {
+            if (!audioCtx) return;
+            const targetGain = state.synth.active ? (state.synth.vol * 0.2) : 0; // Max hangerő limitálása
+            gainNode.gain.setTargetAtTime(targetGain, audioCtx.currentTime, 0.05);
+            oscillator.frequency.setTargetAtTime(state.synth.freq, audioCtx.currentTime, 0.05);
+        }
+
+        function drawSynthVisualizer() {
+            synthCtx.clearRect(0, 0, synthCanvas.width, synthCanvas.height);
+            synthCtx.fillStyle = 'rgba(0,0,0,0.3)';
+            synthCtx.fillRect(0, 0, synthCanvas.width, synthCanvas.height);
+            
+            if (!analyser) return;
+            const bufferLength = analyser.frequencyBinCount;
+            const dataArray = new Uint8Array(bufferLength);
+            analyser.getByteTimeDomainData(dataArray);
+
+            synthCtx.lineWidth = 3;
+            synthCtx.strokeStyle = state.lights.color;
+            synthCtx.shadowBlur = 10;
+            synthCtx.shadowColor = state.lights.color;
+            synthCtx.beginPath();
+
+            const sliceWidth = synthCanvas.width * 1.0 / bufferLength;
+            let x = 0;
+            for (let i = 0; i < bufferLength; i++) {
+                const v = dataArray[i] / 128.0;
+                const y = v * synthCanvas.height / 2;
+                if (i === 0) synthCtx.moveTo(x, y);
+                else synthCtx.lineTo(x, y);
+                x += sliceWidth;
+            }
+            synthCtx.lineTo(synthCanvas.width, synthCanvas.height / 2);
+            synthCtx.stroke();
+            synthCtx.shadowBlur = 0;
+        }
+
+        // --- 3D HOLOGRAM (Canvas 2D Vetítés) ---
+        const holoCanvas = document.getElementById('hologram-canvas');
+        const holoCtx = holoCanvas.getContext('2d');
+        const shapes = [
+            { // Kocka
+                vertices: [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]],
+                edges: [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]]
+            },
+            { // Piramis
+                vertices: [[0,-1.2,0],[-1,1,-1],[1,1,-1],[1,1,1],[-1,1,1]],
+                edges: [[0,1],[0,2],[0,3],[0,4],[1,2],[2,3],[3,4],[4,1]]
+            },
+            { // Oktaéder
+                vertices: [[0,-1.5,0],[0,1.5,0],[-1,0,0],[1,0,0],[0,0,-1],[0,0,1]],
+                edges: [[0,2],[0,3],[0,4],[0,5],[1,2],[1,3],[1,4],[1,5],[2,4],[4,3],[3,5],[5,2]]
+            }
+        ];
+
+        function drawHologram() {
+            holoCtx.clearRect(0, 0, holoCanvas.width, holoCanvas.height);
+            const shape = shapes[state.holo.shape];
+            const cx = holoCanvas.width / 2;
+            const cy = holoCanvas.height / 2;
+            const scale = 50;
+            const fov = 300;
+
+            // Automatikus lassú forgás, ha nem húzzuk
+            if (state.dragTarget !== document.getElementById('win-hologram')) {
+                state.holo.rotY += 0.01;
+                state.holo.rotX += 0.005;
+            }
+
+            const cosX = Math.cos(state.holo.rotX), sinX = Math.sin(state.holo.rotX);
+            const cosY = Math.cos(state.holo.rotY), sinY = Math.sin(state.holo.rotY);
+
+            const projected = shape.vertices.map(v => {
+                let [x, y, z] = v;
+                // Forgatás Y tengely körül
+                let x1 = x * cosY - z * sinY;
+                let z1 = x * sinY + z * cosY;
+                // Forgatás X tengely körül
+                let y2 = y * cosX - z1 * sinX;
+                let z2 = y * sinX + z1 * cosX;
+                // Perspektivikus vetítés
+                const pScale = fov / (fov + z2 * scale);
+                return { x: cx + x1 * scale * pScale, y: cy + y2 * scale * pScale };
+            });
+
+            holoCtx.strokeStyle = state.lights.color;
+            holoCtx.lineWidth = 2;
+            holoCtx.shadowBlur = 15;
+            holoCtx.shadowColor = state.lights.color;
+            holoCtx.beginPath();
+            shape.edges.forEach(edge => {
+                const p1 = projected[edge[0]];
+                const p2 = projected[edge[1]];
+                holoCtx.moveTo(p1.x, p1.y);
+                holoCtx.lineTo(p2.x, p2.y);
+            });
+            holoCtx.stroke();
+            
+            // Pontok rajzolása
+            holoCtx.fillStyle = '#fff';
+            projected.forEach(p => {
+                holoCtx.beginPath();
+                holoCtx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+                holoCtx.fill();
+            });
+            holoCtx.shadowBlur = 0;
+        }
+
+        // --- RAJZTÁBLA ---
+        const drawCanvas = document.getElementById('draw-canvas');
+        const drawCtx = drawCanvas.getContext('2d');
+        drawCtx.lineCap = 'round';
+        drawCtx.lineJoin = 'round';
+
+        function clearDrawCanvas() {
+            drawCtx.fillStyle = 'rgba(0,0,0,0.3)';
+            drawCtx.fillRect(0, 0, drawCanvas.width, drawCanvas.height);
+        }
+        clearDrawCanvas();
+
+        // --- INTERAKCIÓ LOGIKA (Hit Testing & Események) ---
+        function getElementAtCursor() {
+            // Végigmegyünk az interaktív elemeken fordított sorrendben (legfelső először)
+            // Egyszerűsítés: a DOM sorrend és Z-index alapján ellenőrizzük
+            let foundInteractive = null;
+            let foundWindow = null;
+
+            // Ablakok ellenőrzése
+            const sortedWindows = Array.from(windows).sort((a,b) => parseInt(b.style.zIndex) - parseInt(a.style.zIndex));
+            for (let win of sortedWindows) {
+                const rect = win.getBoundingClientRect();
+                if (state.cursor.x >= rect.left && state.cursor.x <= rect.right &&
+                    state.cursor.y >= rect.top && state.cursor.y <= rect.bottom) {
+                    foundWindow = win;
+                    break; // Csak a legfelső ablakot vesszük
+                }
+            }
+
+            if (foundWindow) {
+                const winInteractives = foundWindow.querySelectorAll('.interactive');
+                for (let el of winInteractives) {
+                    const rect = el.getBoundingClientRect();
+                    if (state.cursor.x >= rect.left && state.cursor.x <= rect.right &&
+                        state.cursor.y >= rect.top && state.cursor.y <= rect.bottom) {
+                        foundInteractive = el;
+                        break;
+                    }
+                }
+            }
+            return { window: foundWindow, interactive: foundInteractive };
+        }
+
+        function handleInteraction() {
+            const { window: hoverWin, interactive: hoverInt } = getElementAtCursor();
+            const isPinching = state.cursor.isPinching;
+            const justPinched = isPinching && !state.cursor.wasPinching;
+            const justReleased = !isPinching && state.cursor.wasPinching;
+
+            // Hover állapotok frissítése
+            windows.forEach(w => w.classList.toggle('hovered', w === hoverWin && !state.dragTarget));
+            interactives.forEach(el => el.classList.toggle('hovered', el === hoverInt && !state.dragTarget && !state.activeSlider && !state.isDrawing));
+
+            // Csippentés kezdete (Kattintás / Húzás indítása)
+            if (justPinched) {
+                if (hoverInt) {
+                    if (hoverInt.classList.contains('slider-track')) {
+                        state.activeSlider = hoverInt;
+                    } else if (hoverInt.id === 'draw-canvas') {
+                        state.isDrawing = true;
+                        const rect = drawCanvas.getBoundingClientRect();
+                        state.lastDrawPos = { x: state.cursor.x - rect.left, y: state.cursor.y - rect.top };
+                    } else {
+                        // Gomb kattintás kezelése
+                        handleButtonClick(hoverInt);
+                    }
+                } else if (hoverWin) {
+                    // Ablak húzásának indítása
+                    state.dragTarget = hoverWin;
+                    state.dragTarget.classList.add('dragging');
+                    state.dragTarget.style.zIndex = ++maxZ;
+                    const rect = hoverWin.getBoundingClientRect();
+                    state.dragOffset.x = state.cursor.x - rect.left;
+                    state.dragOffset.y = state.cursor.y - rect.top;
+                    state.dragStartPos = { x: state.cursor.x, y: state.cursor.y };
+                    state.holoStartRot = { x: state.holo.rotX, y: state.holo.rotY };
+                }
+            }
+
+            // Folyamatos csippentés (Húzás / Csúszka / Rajzolás)
+            if (isPinching) {
+                if (state.activeSlider) {
+                    const rect = state.activeSlider.getBoundingClientRect();
+                    let percent = (state.cursor.x - rect.left) / rect.width;
+                    percent = Math.max(0, Math.min(1, percent));
+                    const min = parseFloat(state.activeSlider.dataset.min);
+                    const max = parseFloat(state.activeSlider.dataset.max);
+                    const val = min + percent * (max - min);
+                    state.activeSlider.dataset.val = val;
+                    state.activeSlider.querySelector('.slider-fill').style.width = (percent * 100) + '%';
+                    
+                    if (state.activeSlider.id === 'slider-freq') {
+                        state.synth.freq = Math.round(val);
+                        document.getElementById('val-freq').innerText = state.synth.freq + ' Hz';
+                    } else if (state.activeSlider.id === 'slider-vol') {
+                        state.synth.vol = val / 100;
+                        document.getElementById('val-vol').innerText = Math.round(val) + '%';
+                    }
+                    updateAudio();
+                } else if (state.isDrawing) {
+                    const rect = drawCanvas.getBoundingClientRect();
+                    // Skálázás a canvas belső felbontásához
+                    const scaleX = drawCanvas.width / rect.width;
+                    const scaleY = drawCanvas.height / rect.height;
+                    const currentPos = { 
+                        x: (state.cursor.x - rect.left) * scaleX, 
+                        y: (state.cursor.y - rect.top) * scaleY 
+                    };
+                    const lastPosScaled = {
+                        x: state.lastDrawPos.x * scaleX,
+                        y: state.lastDrawPos.y * scaleY
+                    };
+
+                    drawCtx.beginPath();
+                    drawCtx.moveTo(lastPosScaled.x, lastPosScaled.y);
+                    drawCtx.lineTo(currentPos.x, currentPos.y);
+                    drawCtx.strokeStyle = state.drawColor;
+                    drawCtx.lineWidth = 4;
+                    drawCtx.shadowBlur = 10;
+                    drawCtx.shadowColor = state.drawColor;
+                    drawCtx.stroke();
+                    drawCtx.shadowBlur = 0;
+
+                    state.lastDrawPos = { x: state.cursor.x - rect.left, y: state.cursor.y - rect.top };
+                } else if (state.dragTarget) {
+                    // Ablak mozgatása
+                    const newX = state.cursor.x - state.dragOffset.x;
+                    const newY = state.cursor.y - state.dragOffset.y;
+                    state.dragTarget.style.left = newX + 'px';
+                    state.dragTarget.style.top = newY + 'px';
+                    state.dragTarget.style.right = 'auto';
+                    state.dragTarget.style.bottom = 'auto';
+
+                    // Speciális: Hologram forgatása húzás közben
+                    if (state.dragTarget.id === 'win-hologram') {
+                        const dx = state.cursor.x - state.dragStartPos.x;
+                        const dy = state.cursor.y - state.dragStartPos.y;
+                        state.holo.rotY = state.holoStartRot.y + dx * 0.01;
+                        state.holo.rotX = state.holoStartRot.x + dy * 0.01;
+                    }
+                }
+            }
+
+            // Csippentés vége (Elengedés)
+            if (justReleased) {
+                if (state.dragTarget) {
+                    state.dragTarget.classList.remove('dragging');
+                    state.dragTarget = null;
+                }
+                state.activeSlider = null;
+                state.isDrawing = false;
+                state.lastDrawPos = null;
+            }
+
+            state.cursor.wasPinching = isPinching;
+        }
+
+        function handleButtonClick(el) {
+            // Vizuális visszajelzés
+            el.style.transform = 'scale(0.95)';
+            setTimeout(() => el.style.transform = '', 150);
+
+            switch(el.id) {
+                case 'btn-holo-shape':
+                    state.holo.shape = (state.holo.shape + 1) % shapes.length;
+                    break;
+                case 'btn-synth-toggle':
+                    initAudio();
+                    if (audioCtx.state === 'suspended') audioCtx.resume();
+                    state.synth.active = !state.synth.active;
+                    el.classList.toggle('active', state.synth.active);
+                    el.innerText = state.synth.active ? 'HANG LEÁLLÍTÁSA' : 'HANG INDÍTÁSA';
+                    updateAudio();
+                    break;
+                case 'btn-light-main':
+                    state.lights.main = !state.lights.main;
+                    el.classList.toggle('active', state.lights.main);
+                    el.innerText = state.lights.main ? 'FŐFÉNY: BE' : 'FŐFÉNY: KI';
+                    document.body.style.backgroundColor = state.lights.main ? '#1a1a2e' : '#050510';
+                    break;
+                case 'btn-light-alert':
+                    state.lights.alert = !state.lights.alert;
+                    el.classList.toggle('active', state.lights.alert);
+                    document.body.classList.toggle('theme-alert', state.lights.alert);
+                    if (state.lights.alert) {
+                        state.drawColor = '#ff0055';
+                    } else {
+                        state.drawColor = state.lights.color;
+                    }
+                    break;
+                case 'btn-draw-clear':
+                    clearDrawCanvas();
+                    break;
+                default:
+                    if (el.classList.contains('color-btn')) {
+                        document.querySelectorAll('.color-btn').forEach(b => b.classList.remove('active'));
+                        el.classList.add('active');
+                        state.lights.color = el.dataset.color;
+                        state.drawColor = el.dataset.color;
+                        // Frissítjük a kurzor színét is
+                        cursorEl.style.borderColor = state.lights.color;
+                        cursorEl.style.boxShadow = `0 0 15px ${state.lights.color}, inset 0 0 10px ${state.lights.color}`;
+                    }
+                    break;
+            }
+        }
+
+        // --- MEDIAPIPE KÉZKÖVETÉS ---
+        const videoElement = document.getElementById('bg-video');
+        const trackingCanvas = document.getElementById('tracking-canvas');
+        const trackingCtx = trackingCanvas.getContext('2d');
+        let hands, camera;
+
+        function onResults(results) {
+            // Canvas méretezése a képernyőhöz
+            trackingCanvas.width = window.innerWidth;
+            trackingCanvas.height = window.innerHeight;
+            trackingCtx.clearRect(0, 0, trackingCanvas.width, trackingCanvas.height);
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                cursorEl.style.display = 'block';
+
+                // Mutatóujj hegye (8) és Hüvelykujj hegye (4)
+                const indexTip = landmarks[8];
+                const thumbTip = landmarks[4];
+
+                // Koordináták átalakítása képernyő koordinátákra (Tükrözve!)
+                // A videó tükrözve van, így az X tengelyt invertálni kell: (1 - x)
+                const targetX = (1 - indexTip.x) * window.innerWidth;
+                const targetY = indexTip.y * window.innerHeight;
+
+                // Simítás (Lerp) a remegés csökkentésére
+                state.cursor.x += (targetX - state.cursor.x) * 0.4;
+                state.cursor.y += (targetY - state.cursor.y) * 0.4;
+
+                // Csippentés távolság számítása
+                const dx = indexTip.x - thumbTip.x;
+                const dy = indexTip.y - thumbTip.y;
+                const distance = Math.sqrt(dx*dx + dy*dy);
+                
+                // Küszöbérték a csippentéshez (finomhangolható)
+                state.cursor.isPinching = distance < 0.05;
+
+                // Kurzor UI frissítése
+                cursorEl.style.left = state.cursor.x + 'px';
+                cursorEl.style.top = state.cursor.y + 'px';
+                cursorEl.classList.toggle('pinching', state.cursor.isPinching);
+
+                // Kéz vázának rajzolása (opcionális, vizuális visszajelzés)
+                trackingCtx.strokeStyle = 'rgba(0, 255, 255, 0.3)';
+                trackingCtx.lineWidth = 2;
+                // Egyszerűsített váz rajzolás a főbb pontok között
+                const connections = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+                trackingCtx.beginPath();
+                connections.forEach(conn => {
+                    const p1 = landmarks[conn[0]];
+                    const p2 = landmarks[conn[1]];
+                    trackingCtx.moveTo((1 - p1.x) * trackingCanvas.width, p1.y * trackingCanvas.height);
+                    trackingCtx.lineTo((1 - p2.x) * trackingCanvas.width, p2.y * trackingCanvas.height);
+                });
+                trackingCtx.stroke();
+
+            } else {
+                // Nincs kéz a képen
+                cursorEl.style.display = 'none';
+                state.cursor.isPinching = false;
+            }
+        }
+
+        // --- FŐ HUROK (Renderelés és Interakció) ---
+        function animate() {
+            if (!state.isRunning) return;
+            handleInteraction();
+            drawHologram();
+            drawSynthVisualizer();
+            requestAnimationFrame(animate);
+        }
+
+        // --- INDÍTÁS ÉS DINAMIKUS BETÖLTÉS ---
+        document.getElementById('btn-start').addEventListener('click', async () => {
+            const statusMsg = document.getElementById('status-msg');
+            const btnStart = document.getElementById('btn-start');
+            btnStart.style.display = 'none';
+            statusMsg.innerText = 'AI Modell betöltése (MediaPipe)...';
+
+            try {
+                // Dinamikusan betöltjük a MediaPipe scripteket
+                await loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js');
+                await loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js');
+
+                statusMsg.innerText = 'Kamera indítása...';
+
+                // MediaPipe Hands inicializálása
+                hands = new Hands({locateFile: (file) => {
+                    return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+                }});
+                hands.setOptions({
+                    maxNumHands: 1,
+                    modelComplexity: 1,
+                    minDetectionConfidence: 0.7,
+                    minTrackingConfidence: 0.5
+                });
+                hands.onResults(onResults);
+
+                // Kamera inicializálása
+                camera = new Camera(videoElement, {
+                    onFrame: async () => {
+                        await hands.send({image: videoElement});
+                    },
+                    width: 1280,
+                    height: 720
+                });
+                await camera.start();
+
+                // Sikeres indítás
+                document.getElementById('start-screen').style.display = 'none';
+                state.isRunning = true;
+                animate();
+
+            } catch (error) {
+                console.error(error);
+                statusMsg.innerText = 'Hiba történt: ' + error.message + '. Kérlek engedélyezd a kamerát és ellenőrizd az internetkapcsolatot!';
+                btnStart.style.display = 'block';
+                btnStart.innerText = 'Újrapróbálkozás';
+            }
+        });
+
+        function loadScript(src) {
+            return new Promise((resolve, reject) => {
+                const script = document.createElement('script');
+                script.src = src;
+                script.onload = resolve;
+                script.onerror = reject;
+                document.head.appendChild(script);
+            });
+        }
+
+        // Ablak átméretezés kezelése
+        window.addEventListener('resize', () => {
+            trackingCanvas.width = window.innerWidth;
+            trackingCanvas.height = window.innerHeight;
+        });
+    </script>
+</body>
+</html>
